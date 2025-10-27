@@ -1,0 +1,598 @@
+import tkinter as tk
+from tkinter import ttk, messagebox
+from PIL import Image, ImageTk
+import mysql.connector
+import hashlib
+import re
+from datetime import datetime
+import random, smtplib
+from email.message import EmailMessage
+
+# --------------------------- CONFIG ---------------------------
+DB_CONFIG = {
+    'host': '10.83.74.242',
+    'port': 3306,
+    'user': 'remoteuser',
+    'password': 'Sumit@280104',
+    'database': 'employeedata'
+}
+
+SMTP_SERVER = "smtp.gmail.com"
+SMTP_PORT = 587
+SENDER_EMAIL = "employeedata734@gmail.com"  
+SENDER_PASSWORD = "dbjc vczj lwmp bqet"  
+
+EMAIL_REGEX = re.compile(r"[^@]+@[^@]+\.[^@]+")
+
+# --------------------------- UTILITIES ---------------------------
+def hash_password(password: str) -> str:
+    return hashlib.sha256(password.encode('utf-8')).hexdigest()
+
+def send_email_otp(receiver_email: str) -> str:
+    otp = str(random.randint(100000, 999999))
+    msg = EmailMessage()
+    msg['Subject'] = 'Employee System OTP'
+    msg['From'] = SENDER_EMAIL
+    msg['To'] = receiver_email
+    msg.set_content(f"Your OTP for password reset is: {otp}\nExpires in 10 minutes.")
+
+    try:
+        server = smtplib.SMTP(SMTP_SERVER, SMTP_PORT)
+        server.starttls()
+        server.login(SENDER_EMAIL, SENDER_PASSWORD)
+        server.send_message(msg)
+        server.quit()
+        return otp
+    except Exception as e:
+        print("SMTP Error:", e)
+        return None
+
+def set_background(win, image_path):
+    win.update_idletasks()  # make sure win.winfo_width/height return correct values
+    img = Image.open(image_path)
+    img = img.resize((win.winfo_width() or 800, win.winfo_height() or 600), Image.Resampling.LANCZOS)
+    bg_img = ImageTk.PhotoImage(img)
+    bg_label = tk.Label(win, image=bg_img)
+    bg_label.image = bg_img
+    bg_label.place(x=0, y=0, relwidth=1, relheight=1)
+    bg_label.lower()  # send to back so other widgets appear above
+    return bg_label
+
+# --------------------------- DATABASE ---------------------------
+class DB:
+    def _init_(self, config):
+        self.config = config
+        self.conn = None
+
+    def connect(self):
+        if self.conn is None or not self.conn.is_connected():
+            self.conn = mysql.connector.connect(**self.config)
+
+    def close(self):
+        if self.conn and self.conn.is_connected():
+            self.conn.close()
+
+    def fetch_user(self, username):
+        self.connect()
+        cur = self.conn.cursor()
+        cur.execute("SELECT username, password_hash, role, email FROM users WHERE username=%s", (username,))
+        row = cur.fetchone()
+        cur.close()
+        return row
+
+    def update_password(self, username, new_hash):
+        self.connect()
+        cur = self.conn.cursor()
+        cur.execute("UPDATE users SET password_hash=%s WHERE username=%s", (new_hash, username))
+        self.conn.commit()
+        cur.close()
+
+    def insert_user(self, username, password, role, email):
+        self.connect()
+        cur = self.conn.cursor()
+        cur.execute(
+            "INSERT INTO users (username, password_hash, role, email) VALUES (%s,%s,%s,%s)",
+            (username, hash_password(password), role, email)
+        )
+        self.conn.commit()
+        cur.close()
+
+    def fetch_all_users(self):
+        self.connect()
+        cur = self.conn.cursor()
+        cur.execute("SELECT username, role, email FROM users ORDER BY username")
+        rows = cur.fetchall()
+        cur.close()
+        return rows
+
+    def delete_user(self, username):
+        self.connect()
+        cur = self.conn.cursor()
+        cur.execute("DELETE FROM users WHERE username=%s", (username,))
+        self.conn.commit()
+        cur.close()
+
+    def fetch_all_employees(self):
+        self.connect()
+        cur = self.conn.cursor()
+        cur.execute("SELECT * FROM Employees ORDER BY Emp_Id")
+        rows = cur.fetchall()
+        cur.close()
+        return rows
+
+    def insert_employee(self, data_dict):
+        self.connect()
+        cur = self.conn.cursor()
+        columns = ", ".join(f"{k}" for k in data_dict.keys())
+        placeholders = ", ".join(["%s"] * len(data_dict))
+        values = list(data_dict.values())
+        sql = f"INSERT INTO Employees ({columns}) VALUES ({placeholders})"
+        cur.execute(sql, values)
+        self.conn.commit()
+        cur.close()
+
+    def update_employee(self, emp_id, data_dict):
+        self.connect()
+        cur = self.conn.cursor()
+        assignments = ", ".join(f"{k}=%s" for k in data_dict.keys())
+        values = list(data_dict.values())
+        sql = f"UPDATE Employees SET {assignments} WHERE Emp_Id=%s"
+        cur.execute(sql, values + [emp_id])
+        self.conn.commit()
+        cur.close()
+
+    def delete_employee(self, emp_id):
+        self.connect()
+        cur = self.conn.cursor()
+        cur.execute("DELETE FROM Employees WHERE Emp_Id=%s", (emp_id,))
+        self.conn.commit()
+        cur.close()
+
+    def fetch_columns(self):
+        self.connect()
+        cur = self.conn.cursor()
+        cur.execute("SHOW COLUMNS FROM Employees")
+        rows = cur.fetchall()
+        cur.close()
+        return rows
+
+    def add_column(self, name, dtype):
+        self.connect()
+        cur = self.conn.cursor()
+        cur.execute(f"ALTER TABLE Employees ADD COLUMN {name} {dtype}")
+        self.conn.commit()
+        cur.close()
+
+    def delete_column(self, name):
+        self.connect()
+        cur = self.conn.cursor()
+        cur.execute(f"ALTER TABLE Employees DROP COLUMN {name}")
+        self.conn.commit()
+        cur.close()
+
+    def rename_column(self, old, new, dtype):
+        self.connect()
+        cur = self.conn.cursor()
+        cur.execute(f"ALTER TABLE Employees CHANGE COLUMN {old} {new} {dtype}")
+        self.conn.commit()
+        cur.close()
+
+    def modify_column(self, col, dtype):
+        self.connect()
+        cur = self.conn.cursor()
+        cur.execute(f"ALTER TABLE Employees MODIFY COLUMN {col} {dtype}")
+        self.conn.commit()
+        cur.close()
+
+# --------------------------- GUI APP ---------------------------
+class EmployeeApp:
+    def _init_(self, root, db: DB):
+        self.root = root
+        self.db = db
+        self.root.geometry("750x520")
+        self.current_user = None
+        self.current_role = None
+        self._build_login()
+
+    # ------------------ Login ------------------
+    def _build_login(self):
+        for w in self.root.winfo_children(): w.destroy()
+        set_background(self.root, r"C:\Users\DELL\Downloads\hiring-agency-candidates-job-interview_1262-18940.jpg")
+        frm = ttk.Frame(self.root, padding=20)
+        frm.place(relx=0.5, rely=0.5, anchor='center')
+
+        ttk.Label(frm, text="Employee Management System", font=("Segoe UI", 18, "bold")).pack(pady=(0,10))
+        ttk.Label(frm, text="Username").pack(anchor='w')
+        self.username_var = tk.StringVar()
+        ttk.Entry(frm, textvariable=self.username_var).pack(fill='x')
+        ttk.Label(frm, text="Password").pack(anchor='w', pady=(10,0))
+        self.password_var = tk.StringVar()
+        ttk.Entry(frm, textvariable=self.password_var, show="*").pack(fill='x')
+
+        btn_frame = ttk.Frame(frm)
+        btn_frame.pack(pady=15, fill='x')
+        ttk.Button(btn_frame, text="Login", command=self.login).pack(side='left', padx=8)
+        ttk.Button(btn_frame, text="Forgot Password?", command=self.open_reset_password).pack(side='left', padx=8)
+        ttk.Button(btn_frame, text="Exit", command=self.root.quit).pack(side='right')
+
+    def login(self):
+        u, p = self.username_var.get().strip(), self.password_var.get().strip()
+        if not u or not p: messagebox.showwarning("Missing", "Enter username and password."); return
+        row = self.db.fetch_user(u)
+        if not row: messagebox.showerror("Login Failed", "User not found."); return
+        db_user, db_hash, role, _ = row
+        if hash_password(p) == db_hash:
+            self.current_user, self.current_role = db_user, role
+            self._build_main()
+        else:
+            messagebox.showerror("Login Failed", "Incorrect password.")
+
+    # ------------------ Password Reset ------------------
+    def open_reset_password(self):
+        win = tk.Toplevel(self.root); win.title("Reset Password"); win.geometry("350x220"); win.grab_set()
+        win.update_idletasks()
+        set_background(win, r"C:\Users\DELL\Downloads\hiring-agency-candidates-job-interview_1262-18940.jpg")
+        ttk.Label(win, text="Enter your username:").pack(pady=10)
+        uname_var = tk.StringVar(); ttk.Entry(win, textvariable=uname_var).pack(fill='x', padx=20)
+        otp_var = tk.StringVar(); sent_otp = None
+
+        def send_otp():
+            nonlocal sent_otp
+            row = self.db.fetch_user(uname_var.get().strip())
+            if not row: messagebox.showerror("Error", "Username not found."); return
+            _, _, _, email = row
+            otp = send_email_otp(email)
+            if otp: sent_otp = otp; messagebox.showinfo("OTP Sent", f"OTP sent to {email}")
+            else: messagebox.showerror("Error", "Failed to send OTP.")
+
+        def verify_otp():
+            if otp_var.get().strip() == sent_otp: messagebox.showinfo("Verified", "OTP verified."); win.destroy(); self.change_password(uname_var.get().strip())
+            else: messagebox.showerror("Error", "Invalid OTP.")
+
+        ttk.Button(win, text="Send OTP", command=send_otp).pack(pady=10)
+        ttk.Label(win, text="Enter OTP:").pack()
+        ttk.Entry(win, textvariable=otp_var).pack(fill='x', padx=20, pady=5)
+        ttk.Button(win, text="Verify OTP", command=verify_otp).pack(pady=10)
+
+    def change_password(self, username):
+        win = tk.Toplevel(self.root); win.title("Change Password"); win.geometry("350x200"); win.grab_set()
+        win.update_idletasks()
+        set_background(win, r"C:\Users\DELL\Downloads\hiring-agency-candidates-job-interview_1262-18940.jpg")
+        ttk.Label(win, text="Enter new password:").pack(pady=10)
+        newpass = tk.StringVar(); ttk.Entry(win, textvariable=newpass, show="*").pack(fill='x', padx=20)
+        ttk.Label(win, text="Confirm password:").pack(pady=5)
+        confpass = tk.StringVar(); ttk.Entry(win, textvariable=confpass, show="*").pack(fill='x', padx=20)
+
+        def save_new_pass():
+            if newpass.get() != confpass.get(): messagebox.showerror("Error", "Passwords do not match."); return
+            if len(newpass.get()) < 6: messagebox.showwarning("Weak", "Password must be at least 6 characters."); return
+            self.db.update_password(username, hash_password(newpass.get())); messagebox.showinfo("Success", "Password changed."); win.destroy()
+
+        ttk.Button(win, text="Save", command=save_new_pass).pack(pady=10)
+
+    # ------------------ Main Dashboard ------------------
+    def _build_main(self):
+        for w in self.root.winfo_children(): w.destroy()
+        self.root.title(f"Employee Management — {self.current_user} ({self.current_role})")
+        set_background(self.root, r"C:\Users\DELL\Downloads\hiring-agency-candidates-job-interview_1262-18940.jpg")
+
+        top = ttk.Frame(self.root, padding=6); top.pack(fill='x')
+        ttk.Label(top, text=f"Logged in as: {self.current_user} ({self.current_role})").pack(side='left')
+        ttk.Button(top, text="Logout", command=self.logout).pack(side='right')
+
+        # Search frame
+        search_frame = ttk.Frame(self.root, padding=6)
+        search_frame.pack(fill='x')
+        ttk.Label(search_frame, text="Search by:").pack(side='left')
+        self.search_col_var = tk.StringVar()
+        self.search_term_var = tk.StringVar()
+
+        all_cols = self.db.fetch_columns()
+        self.cols = [c[0] for c in all_cols]
+        ttk.Combobox(search_frame, textvariable=self.search_col_var, values=self.cols, state='readonly').pack(side='left', padx=4)
+        ttk.Label(search_frame, text="Term:").pack(side='left')
+        ttk.Entry(search_frame, textvariable=self.search_term_var).pack(side='left', padx=4)
+        ttk.Button(search_frame, text="Search", command=self.search_employees).pack(side='left', padx=4)
+        ttk.Button(search_frame, text="Clear", command=self.load_employees).pack(side='left', padx=4)
+
+        # Treeview with scrollbars
+        tree_frame = ttk.Frame(self.root)
+        tree_frame.pack(expand=True, fill='both', padx=8, pady=8)
+
+        # Vertical scrollbar
+        v_scroll = ttk.Scrollbar(tree_frame, orient='vertical')
+        v_scroll.pack(side='right', fill='y')
+
+        # Horizontal scrollbar
+        h_scroll = ttk.Scrollbar(tree_frame, orient='horizontal')
+        h_scroll.pack(side='bottom', fill='x')
+
+        # Treeview
+        self.tree = ttk.Treeview(tree_frame, columns=self.cols, show='headings', selectmode='browse',
+                                 yscrollcommand=v_scroll.set, xscrollcommand=h_scroll.set)
+        for c in self.cols:
+            self.tree.heading(c, text=c)
+            self.tree.column(c, width=120, minwidth=100)  # Set minwidth to prevent columns from becoming too narrow
+        self.tree.pack(expand=True, fill='both')
+
+        # Configure scrollbars
+        v_scroll.configure(command=self.tree.yview)
+        h_scroll.configure(command=self.tree.xview)
+
+        btn_frame = ttk.Frame(self.root, padding=8); btn_frame.pack(fill='x')
+        ttk.Button(btn_frame, text="Refresh", command=self.load_employees).pack(side='left', padx=4)
+        if self.current_role=="admin":
+            ttk.Button(btn_frame, text="Add Employee", command=self.open_add_window).pack(side='left', padx=4)
+            ttk.Button(btn_frame, text="Edit Selected", command=self.open_edit_window).pack(side='left', padx=4)
+            ttk.Button(btn_frame, text="Delete Selected", command=self.delete_selected).pack(side='left', padx=4)
+            ttk.Button(btn_frame, text="Add User/Admin", command=self.add_user_window).pack(side='right', padx=4)
+            ttk.Button(btn_frame, text="Manage Users", command=self.manage_users_window).pack(side='right', padx=4)
+            ttk.Button(btn_frame, text="Manage Table", command=self.manage_table_window).pack(side='right', padx=4)
+        else:
+            ttk.Label(btn_frame, text="(Read-only access)").pack(side='left', padx=8)
+        self.load_employees()
+
+    def populate_tree(self, rows):
+        for r in self.tree.get_children(): self.tree.delete(r)
+        for row in rows:
+            row_list = list(row)
+            for i in range(len(row_list)):
+                if isinstance(row_list[i], datetime): row_list[i] = row_list[i].strftime("%Y-%m-%d")
+            self.tree.insert('', 'end', values=row_list)
+
+    def load_employees(self):
+        try: 
+            self.all_employees = self.db.fetch_all_employees()
+            self.populate_tree(self.all_employees)
+        except Exception as e: messagebox.showerror("DB Error", str(e))
+
+    def search_employees(self):
+        term = self.search_term_var.get().strip()
+        if not term:
+            self.load_employees()
+            return
+        col = self.search_col_var.get()
+        if not col:
+            messagebox.showwarning("Select", "Select a column to search.")
+            return
+        filtered = []
+        col_index = self.cols.index(col)
+        for row in self.all_employees:
+            val = row[col_index]
+            if isinstance(val, datetime):
+                val = val.strftime("%Y-%m-%d")
+            if term.lower() in str(val).lower():
+                filtered.append(row)
+        self.populate_tree(filtered)
+
+    def logout(self): self.current_user=self.current_role=None; self._build_login()
+
+    # ------------------ Employee CRUD ------------------
+    def open_add_window(self): self._open_employee_form("Add Employee")
+    def open_edit_window(self):
+        sel = self.tree.selection()
+        if not sel: messagebox.showinfo("Select", "Select a row to edit."); return
+        self._open_employee_form("Edit Employee", self.tree.item(sel[0])['values'][0], self.tree.item(sel[0])['values'])
+
+    def _open_employee_form(self, title, emp_id=None, values=None):
+        win = tk.Toplevel(self.root)
+        win.title(title)
+        win.geometry("500x500")
+        win.grab_set()
+        win.update_idletasks()
+
+        # --- Background ---
+        set_background(win, r"C:\Users\DELL\Downloads\hiring-agency-candidates-job-interview_1262-18940.jpg")
+
+        # --- Fetch columns dynamically, skip auto-increment ID ---
+        all_cols = self.db.fetch_columns()  # list of tuples like (Field, Type, ...)
+        cols = [c[0] for c in all_cols if c[0] != "Emp_Id"]
+
+        # --- Create StringVars for each column ---
+        vars = {col: tk.StringVar() for col in cols}
+
+        # --- Pre-fill values if editing ---
+        if values:
+            for col, val in zip(cols, values[1:]):  # skip Emp_Id
+                if isinstance(val, datetime):
+                    val = val.strftime("%Y-%m-%d")
+                vars[col].set(val)
+
+        # --- Build form ---
+        frm = ttk.Frame(win, padding=12)
+        frm.pack(fill='both', expand=True)
+
+        for i, col in enumerate(cols):
+            ttk.Label(frm, text=col).grid(row=i, column=0, sticky='w', pady=6)
+            if "gender" in col.lower():
+                ttk.Combobox(frm, textvariable=vars[col], values=("Male","Female","Other"), state='readonly').grid(row=i, column=1, sticky='ew', padx=6)
+            else:
+                ttk.Entry(frm, textvariable=vars[col]).grid(row=i, column=1, sticky='ew', padx=6)
+        frm.columnconfigure(1, weight=1)
+
+        # --- Buttons ---
+        def on_submit():
+            data_dict = {col: vars[col].get().strip() for col in cols}
+            # Validation example for Gender and Email
+            for col, val in data_dict.items():
+                if "gender" in col.lower() and val not in ("Male","Female","Other"):
+                    messagebox.showwarning("Validation", f"Invalid value for {col}")
+                    return
+                if "email" in col.lower() and val and not EMAIL_REGEX.match(val):
+                    messagebox.showwarning("Validation", f"Invalid email for {col}")
+                    return
+                if "date" in col.lower() and val:
+                    try: datetime.strptime(val, "%Y-%m-%d")
+                    except: messagebox.showwarning("Validation", f"Invalid date for {col}"); return
+
+            try:
+                if emp_id:
+                    self.db.update_employee(emp_id, data_dict)
+                    messagebox.showinfo("Success", "Employee updated.")
+                else:
+                    self.db.insert_employee(data_dict)
+                    messagebox.showinfo("Success", "Employee added.")
+                win.destroy()
+                self.load_employees()
+            except Exception as e:
+                messagebox.showerror("DB Error", str(e))
+
+        btn_frame = ttk.Frame(frm)
+        btn_frame.grid(row=len(cols), column=0, columnspan=2, pady=10, sticky='e')
+        ttk.Button(btn_frame, text="Save", command=on_submit).pack(side='left', padx=5)
+        ttk.Button(btn_frame, text="Cancel", command=win.destroy).pack(side='left', padx=5)
+
+    # ------------------ Delete Employee ------------------
+    def delete_selected(self):
+        sel = self.tree.selection()
+        if not sel: messagebox.showinfo("Select","Select a row to delete."); return
+        emp_id = self.tree.item(sel[0])['values'][0]
+        if not messagebox.askyesno("Confirm", f"Delete employee ID {emp_id}?"): return
+        try: self.db.delete_employee(emp_id); messagebox.showinfo("Deleted","Employee deleted."); self.load_employees()
+        except Exception as e: messagebox.showerror("DB Error", str(e))
+
+    # ------------------ User Management ------------------
+    def manage_users_window(self):
+        win = tk.Toplevel(self.root); win.title("Manage Users/Admins"); win.geometry("500x400"); win.grab_set()
+        win.update_idletasks()
+        set_background(win, r"C:\Users\DELL\Downloads\hiring-agency-candidates-job-interview_1262-18940.jpg")
+        tree = ttk.Treeview(win, columns=("username","role","email"), show='headings')
+        for c in ("username","role","email"): tree.heading(c,text=c); tree.column(c,width=150)
+        tree.pack(expand=True, fill='both', padx=8,pady=8)
+
+        def load_users():
+            for r in tree.get_children(): tree.delete(r)
+            for row in self.db.fetch_all_users(): tree.insert('', 'end', values=row)
+        load_users()
+
+        def delete_user():
+            sel = tree.selection()
+            if not sel: messagebox.showinfo("Select","Select a user."); return
+            uname = tree.item(sel[0])['values'][0]
+            if messagebox.askyesno("Confirm", f"Delete user {uname}?"):
+                self.db.delete_user(uname); messagebox.showinfo("Deleted","User deleted."); load_users()
+
+        btn_frame = ttk.Frame(win); btn_frame.pack(pady=5)
+        ttk.Button(btn_frame, text="Delete Selected", command=delete_user).pack(side='left', padx=4)
+        ttk.Button(btn_frame, text="Close", command=win.destroy).pack(side='right', padx=4)
+
+    def add_user_window(self):
+        win = tk.Toplevel(self.root); win.title("Add User/Admin"); win.geometry("350x250"); win.grab_set()
+        win.update_idletasks()
+        set_background(win, r"C:\Users\DELL\Downloads\hiring-agency-candidates-job-interview_1262-18940.jpg")
+
+        ttk.Label(win, text="Username:").pack(pady=5)
+        uname_var = tk.StringVar(); ttk.Entry(win, textvariable=uname_var).pack(fill='x', padx=20)
+        ttk.Label(win, text="Password:").pack(pady=5)
+        pass_var = tk.StringVar(); ttk.Entry(win, textvariable=pass_var, show="*").pack(fill='x', padx=20)
+        ttk.Label(win, text="Role:").pack(pady=5)
+        role_var = tk.StringVar(); ttk.Combobox(win,textvariable=role_var,values=("admin","user"),state='readonly').pack(fill='x', padx=20)
+        ttk.Label(win, text="Email:").pack(pady=5)
+        email_var = tk.StringVar(); ttk.Entry(win,textvariable=email_var).pack(fill='x', padx=20)
+
+        def save_user():
+            if not uname_var.get() or not pass_var.get() or not role_var.get() or not email_var.get(): messagebox.showwarning("Missing","All fields required."); return
+            if not EMAIL_REGEX.match(email_var.get()): messagebox.showwarning("Email","Invalid email."); return
+            try: self.db.insert_user(uname_var.get(), pass_var.get(), role_var.get(), email_var.get()); messagebox.showinfo("Success","User added."); win.destroy()
+            except Exception as e: messagebox.showerror("DB Error", str(e))
+
+        ttk.Button(win, text="Save", command=save_user).pack(pady=10)
+
+    # ------------------ Table Management ------------------
+    def manage_table_window(self):
+        win = tk.Toplevel(self.root)
+        win.title("Manage Table Columns")
+        win.geometry("600x450")
+        win.grab_set()
+        win.update_idletasks()
+        set_background(win, r"C:\Users\DELL\Downloads\hiring-agency-candidates-job-interview_1262-18940.jpg")
+
+        # --- Columns Treeview ---
+        cols_tree = ttk.Treeview(win, columns=("Field","Type"), show='headings', selectmode='browse')
+        cols_tree.pack(expand=True, fill='both', padx=8,pady=8)
+        cols_tree.heading("Field", text="Field")
+        cols_tree.heading("Type", text="Type")
+        cols_tree.column("Field", width=200)
+        cols_tree.column("Type", width=150)
+
+        # --- Load columns ---
+        def load_cols():
+            for r in cols_tree.get_children(): cols_tree.delete(r)
+            for c, t, *_ in self.db.fetch_columns(): cols_tree.insert('', 'end', values=(c,t))
+        load_cols()
+
+        # --- Input fields ---
+        frm = ttk.Frame(win, padding=8)
+        frm.pack(fill='x')
+        ttk.Label(frm, text="Field Name:").grid(row=0, column=0, padx=4, pady=4)
+        field_var = tk.StringVar(); ttk.Entry(frm, textvariable=field_var).grid(row=0, column=1, padx=4, pady=4)
+        ttk.Label(frm, text="Data Type (e.g., VARCHAR(50)):").grid(row=1, column=0, padx=4, pady=4)
+        type_var = tk.StringVar(); ttk.Entry(frm, textvariable=type_var).grid(row=1, column=1, padx=4, pady=4)
+
+        # --- Buttons ---
+        btn_frame = ttk.Frame(win, padding=8)
+        btn_frame.pack(fill='x')
+
+        def add_column():
+            name, dtype = field_var.get().strip(), type_var.get().strip()
+            if not name or not dtype: messagebox.showwarning("Missing","Enter name and type."); return
+            try:
+                self.db.add_column(name, dtype)
+                messagebox.showinfo("Success","Column added.")
+                load_cols()
+            except Exception as e: messagebox.showerror("DB Error", str(e))
+
+        def delete_column():
+            sel = cols_tree.selection()
+            if not sel: messagebox.showinfo("Select","Select a column to delete."); return
+            col_name = cols_tree.item(sel[0])['values'][0]
+            if messagebox.askyesno("Confirm", f"Delete column '{col_name}'?"):
+                try:
+                    self.db.delete_column(col_name)
+                    messagebox.showinfo("Deleted","Column deleted.")
+                    load_cols()
+                except Exception as e: messagebox.showerror("DB Error", str(e))
+
+        def rename_column():
+            sel = cols_tree.selection()
+            if not sel: messagebox.showinfo("Select","Select a column to rename."); return
+            old_name = cols_tree.item(sel[0])['values'][0]
+            new_name = field_var.get().strip()
+            dtype = type_var.get().strip()
+            if not new_name or not dtype: messagebox.showwarning("Missing","Enter new name and type."); return
+            try:
+                self.db.rename_column(old_name, new_name, dtype)
+                messagebox.showinfo("Success","Column renamed.")
+                load_cols()
+            except Exception as e: messagebox.showerror("DB Error", str(e))
+
+        def modify_column():
+            sel = cols_tree.selection()
+            if not sel: messagebox.showinfo("Select","Select a column to modify."); return
+            col_name = cols_tree.item(sel[0])['values'][0]
+            dtype = type_var.get().strip()
+            if not dtype: messagebox.showwarning("Missing","Enter new data type."); return
+            try:
+                self.db.modify_column(col_name, dtype)
+                messagebox.showinfo("Success","Column modified.")
+                load_cols()
+            except Exception as e: messagebox.showerror("DB Error", str(e))
+
+        def on_close():
+            win.destroy()
+            self._build_main()
+
+        ttk.Button(btn_frame, text="Add Column", command=add_column).pack(side='left', padx=4)
+        ttk.Button(btn_frame, text="Delete Selected", command=delete_column).pack(side='left', padx=4)
+        ttk.Button(btn_frame, text="Rename Selected", command=rename_column).pack(side='left', padx=4)
+        ttk.Button(btn_frame, text="Modify Type", command=modify_column).pack(side='left', padx=4)
+        ttk.Button(btn_frame, text="Close", command=on_close).pack(side='right', padx=4)
+
+
+# --------------------------- RUN APP ---------------------------
+if _name=="main_":
+    root = tk.Tk()
+    root.title("Employee Management System")
+    db = DB(DB_CONFIG)
+    app = EmployeeApp(root, db)
+    root.mainloop()
